@@ -57,7 +57,7 @@ Your app will be available at `http://localhost:3000`
 - **POST /unitofwork** - Create a unit of work for Salesforce
 - **POST /handleDataCloudDataChangeEvent** - Handle a Salesforce Data Cloud Change Event
 - **GET /api-docs** - Interactive Swagger UI for API documentation
-- **GET /health** - Health check endpoint
+- **GET /healthcheck** - Health check endpoint
 
 ### 4. View API Documentation
 
@@ -93,7 +93,7 @@ The `bin/invoke.sh` script allows you to test your locally running app with prop
 ./bin/invoke.sh mycompany.my.salesforce.com TOKEN_123 00D123456789ABC 005123456789ABC POST /accounts '--data "{\"name\":\"Test Account\"}"'
 
 # Test custom endpoint
-./bin/invoke.sh mycompany.my.salesforce.com TOKEN_123 00D123456789ABC 005123456789ABC GET /health
+./bin/invoke.sh mycompany.my.salesforce.com TOKEN_123 00D123456789ABC 005123456789ABC GET /healthcheck
 ```
 
 ### Getting Salesforce Credentials

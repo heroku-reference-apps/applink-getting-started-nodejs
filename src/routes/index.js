@@ -38,7 +38,7 @@ export default async function (fastify, _opts) {
 
       try {
         const result = await anotherOrg.query(query);
-        const accounts = result.records.map(toFields);
+        const accounts = result.records.map(toAccount);
         logger.info(
           `For org '${orgName}' (${authorization.org.id}), found ${accounts.length} Accounts`
         );
@@ -54,7 +54,7 @@ export default async function (fastify, _opts) {
     }
     logger.info(`Querying invoking org (${context.org.id}) Accounts...`);
     const result = await salesforce.query(query);
-    const accounts = result.records.map(toFields);
+    const accounts = result.records.map(toAccount);
     logger.info(
       `For invoking org (${context.org.id}), found the following Accounts: ${JSON.stringify(accounts || {})}`
     );
@@ -208,14 +208,22 @@ export default async function (fastify, _opts) {
           },
         };
 
-        // Respond to the invoking org via the External Service callback
-        const callbackResponse = await salesforce.request({
-          method: 'POST',
-          url: data.callbackUrl,
-          body: JSON.stringify(callbackResponseBody),
-          headers: { 'Content-Type': 'application/json' },
-        });
-        logger.info(JSON.stringify(callbackResponse));
+        // Respond to the invoking org via the External Service callback.
+        // Salesforce supplies callbackUrl when invoked from Apex; direct
+        // callers may omit it.
+        if (data.callbackUrl) {
+          const callbackResponse = await salesforce.request({
+            method: 'POST',
+            url: data.callbackUrl,
+            body: JSON.stringify(callbackResponseBody),
+            headers: { 'Content-Type': 'application/json' },
+          });
+          logger.info(JSON.stringify(callbackResponse));
+        } else {
+          logger.info(
+            `No callbackUrl provided; created ${JSON.stringify(callbackResponseBody)}`
+          );
+        }
       } catch (err) {
         const errorMessage = `Failed to insert record. Root Cause : ${err.message}`;
         logger.error(errorMessage);
@@ -335,9 +343,9 @@ export default async function (fastify, _opts) {
 }
 
 /**
- * Strips jsforce record metadata (the `attributes` property), returning just
- * the record's fields.
+ * Maps a jsforce Account record to the shape declared in api-spec.yaml
+ * (lowercase `id` and `name`), which the External Service maps into Apex.
  */
-function toFields({ attributes: _attributes, ...fields }) {
-  return fields;
+function toAccount(record) {
+  return { id: record.Id, name: record.Name };
 }
