@@ -4,14 +4,15 @@ import { build } from '../helper.js';
 // Helper function to create base64 encoded client context
 function createClientContext(overrides = {}) {
   const defaultContext = {
+    version: '1.0',
     requestId:
       '00Dxx0000000000EA2-7c566091-7af3-4e87-8865-4e014444c298-2020-09-03T20:56:27.608444Z',
-    accessToken:
-      '00Dxx0000000000EA2!AQEAQO800r7Ja4PswVFs9woC7D5zZNlY03kcEPv3Lwx8uf3eAi01x9Wgy8D5jcOmacA4pDYLjuYLXVvoYudaHzAYZf.IQlNN',
+    accessToken: 'test-access-token',
     apiVersion: '62.0',
     namespace: '',
     orgId: '00Dxx0000000000EA2',
-    orgDomainUrl: 'https://heroku.my.salesforce.com',
+    // Closed local port: fails fast without a real Salesforce org
+    orgDomainUrl: 'http://127.0.0.1:1',
     userContext: {
       userId: '005xx000000000000',
       username: 'admin@heroku.com',
@@ -72,12 +73,12 @@ test('GET /accounts - should require x-client-context header', async t => {
     },
   });
 
-  t.equal(response.statusCode, 500, 'Should return 500 without client context');
+  t.equal(response.statusCode, 400, 'Should return 400 without client context');
 
   const errorResponse = JSON.parse(response.payload);
   t.match(
     errorResponse.message,
-    /Required x-client-context header not found/,
+    /x-client-context header is missing/,
     'Error message should indicate missing header'
   );
 });
@@ -94,13 +95,13 @@ test('GET /accounts - should handle malformed x-client-context header', async t 
     },
   });
 
-  t.equal(response.statusCode, 500, 'Should return 500 with malformed context');
+  t.equal(response.statusCode, 400, 'Should return 400 with malformed context');
 
   const errorResponse = JSON.parse(response.payload);
   t.match(
     errorResponse.message,
-    /is not valid JSON/,
-    'Error message should indicate JSON parsing error'
+    /x-client-context header is not valid base64/,
+    'Error message should indicate decoding error'
   );
 });
 
@@ -109,7 +110,7 @@ test('GET /accounts - should handle different valid client contexts', async t =>
 
   const customContext = createClientContext({
     orgId: '00Dxx0000000000EA3',
-    orgDomainUrl: 'https://customorg.my.salesforce.com',
+    orgDomainUrl: 'http://127.0.0.1:1',
     userContext: {
       userId: '005xx000000000001',
       username: 'testuser@customorg.com',
@@ -253,6 +254,7 @@ test('GET /accounts - should validate client context structure', async t => {
   // Test with incomplete client context
   const incompleteContext = Buffer.from(
     JSON.stringify({
+      version: '1.0',
       requestId: '00Dxx0000000000EA2-test',
       // Missing required fields
     })
@@ -267,11 +269,11 @@ test('GET /accounts - should validate client context structure', async t => {
     },
   });
 
-  // Should handle incomplete context
+  // Should reject incomplete context
   t.equal(
     response.statusCode,
-    500,
-    'Should return 500 with incomplete context'
+    400,
+    'Should return 400 with incomplete context'
   );
 
   const errorResponse = JSON.parse(response.payload);

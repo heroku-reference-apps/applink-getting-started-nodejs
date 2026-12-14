@@ -136,8 +136,14 @@ echo "✓ All parameters validated successfully"
 REQUEST_ID="${ORG_ID}-$(uuidgen | tr '[:upper:]' '[:lower:]')-$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
 
 # Build client context
+# Salesforce clients require a full URL for the org domain
+if [[ "${ORG_DOMAIN}" != http* ]]; then
+  ORG_DOMAIN="https://${ORG_DOMAIN}"
+fi
+
 CLIENT_CONTEXT=$(base64_encode <<EOF
 {
+  "version": "1.0",
   "requestId": "${REQUEST_ID}",
   "accessToken": "${ACCESS_TOKEN}",
   "apiVersion": "62.0",

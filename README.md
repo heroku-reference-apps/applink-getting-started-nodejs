@@ -19,7 +19,7 @@ The Heroku AppLink Node.js app template is a [Fastify](https://fastify.dev/) web
 
 ### Prerequisites
 
-- Node.js 20.x or later
+- Node.js 24.x or later
 - npm
 - Git
 - Heroku CLI (for deployment)

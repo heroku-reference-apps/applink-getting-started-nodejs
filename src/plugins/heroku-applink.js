@@ -1,5 +1,9 @@
 import fp from 'fastify-plugin';
-import salesforceSdk from '@heroku/applink';
+import {
+  InvalidInboundDataError,
+  parseInvocationContext,
+} from '@heroku/applink';
+import { createConnection } from '../lib/salesforce.js';
 
 const customAsyncHandlers = {};
 
@@ -7,29 +11,42 @@ export default fp(async function (fastify, _opts) {
   /**
    * Salesforce PreHandler to enrich requests.
    *
-   * Requests made from External Services contain additional context
-   * about the request and invoking org.  Context is used to hydrated
-   * Salesforce SDK APIs.
+   * Requests made from Salesforce via Heroku AppLink contain an
+   * x-client-context header describing the invoking org and user.  The
+   * header is parsed with the AppLink SDK and used to create a jsforce
+   * Connection authenticated as the invoking user.
+   *
+   * request.sdk contains:
+   *   - logger: the request logger
+   *   - context: the AppLink InvocationAppLinkContext (org, user, credentials)
+   *   - salesforce: a jsforce Connection to the invoking org
    */
   const salesforcePreHandler = async (request, _reply) => {
-    request.sdk = salesforceSdk.init();
+    request.sdk = { logger: request.log };
 
     const routeOptions = request.routeOptions;
     const hasSalesforceConfig =
       routeOptions.config && routeOptions.config.salesforce;
     if (
-      !(
-        hasSalesforceConfig &&
-        routeOptions.config.salesforce.parseRequest === false
-      )
+      hasSalesforceConfig &&
+      routeOptions.config.salesforce.parseRequest === false
     ) {
-      // Enrich request with hydrated SDK APIs
-      const parsedRequest = request.sdk.salesforce.parseRequest(
-        request.headers,
-        request.body,
-        request.log
-      );
-      request.sdk = Object.assign(request.sdk, parsedRequest);
+      return;
+    }
+
+    let context;
+    try {
+      context = parseInvocationContext(name => request.headers[name]);
+    } catch (err) {
+      if (err instanceof InvalidInboundDataError) {
+        err.statusCode = 400;
+      }
+      throw err;
+    }
+
+    request.sdk.context = context;
+    if (context.credentials) {
+      request.sdk.salesforce = createConnection(context);
     }
   };
 
@@ -60,9 +77,9 @@ export default fp(async function (fastify, _opts) {
    * Apply Salesforce preHandlers to routes.
    *
    * {config: {salesforce: {parseRequest: false}}}
-   * Parsing is specific to External Service requests that contain additional
-   * request context.  Setting parseRequest:false will not parse the request
-   * to hydrate Salesforce SDK APIs to request.sdk.  This is required for
+   * Parsing is specific to AppLink requests that contain the x-client-context
+   * header.  Setting parseRequest:false will not parse the request context
+   * or create a Salesforce connection on request.sdk.  This is required for
    * requests NOT originating from Heroku External Services such as
    * Data Action Target requests.
    *
