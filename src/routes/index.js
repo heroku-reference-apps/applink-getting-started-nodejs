@@ -1,3 +1,6 @@
+import { getAuthorization } from '@heroku/applink';
+import { createConnection } from '../lib/salesforce.js';
+
 export default async function (fastify, _opts) {
   /**
    * Queries for and then returns all Accounts in the invoking org.
@@ -11,29 +14,33 @@ export default async function (fastify, _opts) {
    * @returns {Promise<void>}
    */
   fastify.get('/accounts', async function (request, _reply) {
-    const { event, context, logger } = request.sdk;
+    const { context, salesforce, logger } = request.sdk;
 
-    logger.info(`GET /accounts: ${JSON.stringify(event.data || {})}`);
+    logger.info(
+      `GET /accounts invoked by ${context.user.username} in org ${context.org.id}`
+    );
 
     const query = 'SELECT Id, Name FROM Account';
 
     if (process.env.SALESFORCE_ORG_NAME) {
       // If an org reference is set, query Accounts in that org
       const orgName = process.env.SALESFORCE_ORG_NAME;
-      const appLinkAddon = request.sdk.addons.applink;
 
       logger.info(
-        `Getting org '${orgName}' connection from Heroku AppLink add-on...`
+        `Getting org '${orgName}' authorization from Heroku AppLink add-on...`
       );
-      const anotherOrg = await appLinkAddon.getAuthorization(orgName);
+      const authorization = await getAuthorization(orgName);
+      const anotherOrg = createConnection(authorization);
 
-      logger.info(`Querying org '${orgName}' (${anotherOrg.id}) Accounts...`);
+      logger.info(
+        `Querying org '${orgName}' (${authorization.org.id}) Accounts...`
+      );
 
       try {
-        const result = await anotherOrg.dataApi.query(query);
-        const accounts = result.records.map(rec => rec.fields);
+        const result = await anotherOrg.query(query);
+        const accounts = result.records.map(toAccount);
         logger.info(
-          `For org '${orgName}' (${anotherOrg.id}), found ${accounts.length} Accounts`
+          `For org '${orgName}' (${authorization.org.id}), found ${accounts.length} Accounts`
         );
         return accounts;
       } catch (err) {
@@ -42,12 +49,14 @@ export default async function (fastify, _opts) {
     }
 
     // Query invoking org's Accounts
-    const org = context.org;
-    logger.info(`Querying invoking org (${org.id}) Accounts...`);
-    const result = await org.dataApi.query(query);
-    const accounts = result.records.map(rec => rec.fields);
+    if (!salesforce) {
+      throw new Error('Invocation context does not include an access token');
+    }
+    logger.info(`Querying invoking org (${context.org.id}) Accounts...`);
+    const result = await salesforce.query(query);
+    const accounts = result.records.map(toAccount);
     logger.info(
-      `For invoking org (${org.id}), found the following Accounts: ${JSON.stringify(accounts || {})}`
+      `For invoking org (${context.org.id}), found the following Accounts: ${JSON.stringify(accounts || {})}`
     );
     return accounts;
   });
@@ -67,8 +76,9 @@ export default async function (fastify, _opts) {
    * values to its Record while maintaining the relationships. It then
    * commits the Unit of Work and returns the Record Id's for each object.
    *
-   * The SDKs UnitOfWork API wraps Salesforce's Composite Graph API that supports
-   * large, complex, related record manipulation in a single transaction.
+   * Records are created in a single transaction with Salesforce's Composite
+   * Graph API, which supports large, complex, related record manipulation.
+   * Later records reference earlier ones via @{referenceId.id}.
    * For more information on Composite Graph API, see:
    * https://developer.salesforce.com/docs/atlas.en-us.api_rest.meta/api_rest/resources_composite_graph_introduction.htm
    *
@@ -104,84 +114,116 @@ export default async function (fastify, _opts) {
       },
     },
     async (request, reply) => {
-      const { event, context, logger } = request.sdk;
-      const org = context.org;
-      const dataApi = context.org.dataApi;
+      const { context, salesforce, logger } = request.sdk;
+      const data = request.body;
 
-      logger.info(`POST /unitofwork ${JSON.stringify(event.data || {})}`);
+      logger.info(`POST /unitofwork ${JSON.stringify(data || {})}`);
 
-      // Validation is now handled by Fastify schema validation
-      const data = event.data;
-
-      // Create a unit of work that inserts multiple objects.
-      const uow = dataApi.newUnitOfWork();
-
-      // Register a new Account for Creation
-      const accountId = uow.registerCreate({
-        type: 'Account',
-        fields: {
-          Name: data.accountName,
+      // Validation is handled by Fastify schema validation
+      const sobjectsUrl = `/services/data/v${context.org.apiVersion}/sobjects`;
+      const compositeRequest = [
+        {
+          // Create a new Account
+          method: 'POST',
+          url: `${sobjectsUrl}/Account`,
+          referenceId: 'account',
+          body: { Name: data.accountName },
         },
-      });
-
-      // Register a new Contact for Creation
-      const contactId = uow.registerCreate({
-        type: 'Contact',
-        fields: {
-          FirstName: data.firstName,
-          LastName: data.lastName,
-          AccountId: accountId, // Get the ReferenceId from previous operation
+        {
+          // Create a new Contact related to the Account
+          method: 'POST',
+          url: `${sobjectsUrl}/Contact`,
+          referenceId: 'contact',
+          body: {
+            FirstName: data.firstName,
+            LastName: data.lastName,
+            AccountId: '@{account.id}',
+          },
         },
-      });
-
-      // Register a new Case for Creation
-      const serviceCaseId = uow.registerCreate({
-        type: 'Case',
-        fields: {
-          Subject: data.subject,
-          Description: data.description,
-          Origin: 'Web',
-          Status: 'New',
-          AccountId: accountId, // Get the ReferenceId from previous operation
-          ContactId: contactId, // Get the ReferenceId from previous operation
+        {
+          // Create a new Case related to the Account and Contact
+          method: 'POST',
+          url: `${sobjectsUrl}/Case`,
+          referenceId: 'serviceCase',
+          body: {
+            Subject: data.subject,
+            Description: data.description,
+            Origin: 'Web',
+            Status: 'New',
+            AccountId: '@{account.id}',
+            ContactId: '@{contact.id}',
+          },
         },
-      });
-
-      // Register a follow-up Case for Creation
-      const followupCaseId = uow.registerCreate({
-        type: 'Case',
-        fields: {
-          ParentId: serviceCaseId, // Get the ReferenceId from previous operation
-          Subject: 'Follow Up',
-          Description: 'Follow up with Customer',
-          Origin: 'Web',
-          Status: 'New',
-          AccountId: accountId, // Get the ReferenceId from previous operation
-          ContactId: contactId, // Get the ReferenceId from previous operation
+        {
+          // Create a follow-up Case whose parent is the service Case
+          method: 'POST',
+          url: `${sobjectsUrl}/Case`,
+          referenceId: 'followupCase',
+          body: {
+            ParentId: '@{serviceCase.id}',
+            Subject: 'Follow Up',
+            Description: 'Follow up with Customer',
+            Origin: 'Web',
+            Status: 'New',
+            AccountId: '@{account.id}',
+            ContactId: '@{contact.id}',
+          },
         },
-      });
+      ];
 
       try {
-        // Commit the Unit of Work with all the previous registered operations
-        const response = await dataApi.commitUnitOfWork(uow);
+        if (!salesforce) {
+          throw new Error(
+            'Invocation context does not include an access token'
+          );
+        }
+
+        // Commit all records in a single Composite Graph transaction
+        const response = await salesforce.requestPost(
+          `/services/data/v${context.org.apiVersion}/composite/graph`,
+          { graphs: [{ graphId: 'graph0', compositeRequest }] }
+        );
+
+        const graph = response.graphs[0];
+        const results = Object.fromEntries(
+          graph.graphResponse.compositeResponse.map(r => [r.referenceId, r])
+        );
+        if (!graph.isSuccessful) {
+          const errors = Object.values(results)
+            .flatMap(r => (Array.isArray(r.body) ? r.body : []))
+            .map(e => e.message)
+            .filter(Boolean);
+          throw new Error(
+            errors.join('; ') || 'Composite Graph request failed'
+          );
+        }
 
         // Construct the result by getting the Id from the successful inserts
         const callbackResponseBody = {
-          accountId: response.get(accountId).id,
-          contactId: response.get(contactId).id,
+          accountId: results.account.body.id,
+          contactId: results.contact.body.id,
           cases: {
-            serviceCaseId: response.get(serviceCaseId).id,
-            followupCaseId: response.get(followupCaseId).id,
+            serviceCaseId: results.serviceCase.body.id,
+            followupCaseId: results.followupCase.body.id,
           },
         };
 
-        const opts = {
-          method: 'POST',
-          body: JSON.stringify(callbackResponseBody),
-          headers: { 'Content-Type': 'application/json' },
-        };
-        const callbackResponse = await org.request(data.callbackUrl, opts);
-        logger.info(JSON.stringify(callbackResponse));
+        // Respond to the invoking org via the External Service callback.
+        // Salesforce supplies callbackUrl when invoked from Apex; direct
+        // callers may omit it.
+        if (data.callbackUrl) {
+          const callbackResponse = await salesforce.request({
+            method: 'POST',
+            url: data.callbackUrl,
+            body: JSON.stringify(callbackResponseBody),
+            headers: { 'Content-Type': 'application/json' },
+          });
+          logger.info(JSON.stringify(callbackResponse));
+        } else {
+          logger.info(
+            `No callbackUrl provided; created ${JSON.stringify(callbackResponseBody)}`
+          );
+        }
       } catch (err) {
         const errorMessage = `Failed to insert record. Root Cause : ${err.message}`;
         logger.error(errorMessage);
@@ -210,9 +252,9 @@ export default async function (fastify, _opts) {
   fastify.post(
     '/handleDataCloudDataChangeEvent',
     {
-      // parseRequest:false to disable External Service request parsing and hydration
-      // of Context, Event, and Org SDK APIs - not available for Data Action Target
-      // webhook requests.
+      // parseRequest:false to disable AppLink request context parsing - the
+      // x-client-context header is not sent with Data Action Target webhook
+      // requests.
       config: { salesforce: { parseRequest: false } },
       schema: {
         body: {
@@ -257,13 +299,11 @@ export default async function (fastify, _opts) {
     },
     async function (request, reply) {
       const logger = request.log;
-      const dataCloud = request.sdk.dataCloud;
 
-      // Validation is now handled by Fastify schema validation
-
-      const actionEvent = dataCloud.parseDataActionEvent(request.body);
+      // Validation is handled by Fastify schema validation
+      const actionEvent = request.body;
       logger.info(
-        `POST /dataCloudDataChangeEvent: ${actionEvent.count} events for schemas ${Array.isArray(actionEvent.schemas) && actionEvent.schemas.length > 0 ? actionEvent.schemas.map(s => s.schemaId).join() : 'n/a'}`
+        `POST /dataCloudDataChangeEvent: ${actionEvent.events.length} events for schemas ${Array.isArray(actionEvent.schemas) && actionEvent.schemas.length > 0 ? actionEvent.schemas.map(s => s.schemaId).join() : 'n/a'}`
       );
 
       // Loop thru event data
@@ -278,21 +318,34 @@ export default async function (fastify, _opts) {
       if (process.env.DATA_CLOUD_ORG && process.env.DATA_CLOUD_QUERY) {
         const orgName = process.env.DATA_CLOUD_ORG;
         const query = process.env.DATA_CLOUD_QUERY;
-        const appLinkAddon = request.sdk.addons.applink;
 
-        // Get DataCloud org connection from add-on
+        // Get DataCloud org authorization from add-on
         logger.info(
-          `Getting '${orgName}' org connection from Heroku AppLink add-on...`
+          `Getting '${orgName}' org authorization from Heroku AppLink add-on...`
         );
-        const org = await appLinkAddon.getAuthorization(orgName);
+        const authorization = await getAuthorization(orgName);
+        const dataCloudOrg = createConnection(authorization);
 
-        // Query DataCloud org
-        logger.info(`Querying org '${orgName}' (${org.id}): ${query}`);
-        const response = await org.dataCloudApi.query(query);
+        // Query DataCloud org via the Data Cloud Query API
+        logger.info(
+          `Querying org '${orgName}' (${authorization.org.id}): ${query}`
+        );
+        const response = await dataCloudOrg.requestPost(
+          `${authorization.org.domainUrl}/api/v2/query`,
+          { sql: query }
+        );
         logger.info(`Query response: ${JSON.stringify(response.data || {})}`);
       }
 
       reply.code(201).send();
     }
   );
+}
+
+/**
+ * Maps a jsforce Account record to the shape declared in api-spec.yaml
+ * (lowercase `id` and `name`), which the External Service maps into Apex.
+ */
+function toAccount(record) {
+  return { id: record.Id, name: record.Name };
 }
